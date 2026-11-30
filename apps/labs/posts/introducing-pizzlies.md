@@ -52,7 +52,7 @@ Note that the output shows "Narwhals DataFrame". That's because Pizzlies is impl
 
 Everyone loves benchmarks, so alright, here's a few.
 
-All numbers below were measured with Python 3.13 on Linux x86-64 (AMD Ryzen AI 9 465), with Pizzlies 0.2.0 and Narwhals 2.30.0 (both from PyPI), Polars 2.2.0, pandas 3.1.1, PyArrow 26.0.1 and DuckDB 2.0.1. Your hardware will give different numbers, so measure your own workload.
+All numbers below were measured with Python 3.13 on Linux x86-64 (AMD Ryzen AI 9 465), with Pizzlies 0.2.0 and Narwhals 2.30.0 (both built from the [Narwhals main branch](https://github.com/narwhals-dev/narwhals/commit/fef6010)), Polars 2.2.0, pandas 3.1.1, PyArrow 26.0.1 and DuckDB 2.0.1. Your hardware will give different numbers, so measure your own workload.
 
 ## Package size
 
@@ -72,7 +72,7 @@ The compiled libraries' wheels are platform-specific (the numbers above are for 
 
 Each number is the median of 100 imports, each in a fresh interpreter:
 
-![Bar chart of import time: PyArrow 40 ms, Pizzlies 42 ms, DuckDB 85 ms, Polars 149 ms, pandas 367 ms](/posts/introducing-pizzlies/import-time.svg)
+![Bar chart of import time: Pizzlies 30 ms, PyArrow 35 ms, DuckDB 82 ms, Polars 132 ms, pandas 322 ms](/posts/introducing-pizzlies/import-time.svg)
 
 ## Speed: TPC-H queries
 
@@ -80,9 +80,9 @@ The TPC-H benchmarks have, for some reason, become the reference benchmark compa
 
 We ran the [Narwhals TPC-H queries](https://github.com/narwhals-dev/narwhals/tree/main/tpch) at scale factor 0.1, where the largest table (`lineitem`) has about 600,000 rows. Each library ran the exact same Narwhals code, and we checked every result against the reference answers. Timings are end to end, including reading the Parquet files: eager runs use `read_parquet` and then run the query, lazy runs use `scan_parquet`, run the query, and `collect`. Each timing is the median of 5 runs, and Pizzlies got all 22 queries right, both eagerly and lazily.
 
-![Bar chart of total time for all 22 TPC-H queries, including reading Parquet: Polars (lazy) 0.61 s, Polars (eager) 3.1 s, pandas 4.5 s, Pizzlies (lazy) 13.3 s, Pizzlies (eager) 30.5 s](/posts/introducing-pizzlies/tpch.svg)
+![Bar chart of total time for all 22 TPC-H queries, including reading Parquet: Polars (lazy) 0.62 s, Polars (eager) 2.9 s, pandas 3.7 s, Pizzlies (lazy) 12.2 s, Pizzlies (eager) 28.5 s](/posts/introducing-pizzlies/tpch.svg)
 
-Pizzlies is the slowest, which is unsurprising. Its lazy mode helps a lot though: since it only decodes the columns a query needs, it's more than twice as fast as its eager mode, and every single query finishes in under 1.4 seconds. If you're only analysing a few hundred thousand rows of data in a cloud function, that may well be fast enough, and you'll have saved up to 175MB of dependencies.
+Pizzlies is the slowest, which is unsurprising. Its lazy mode helps a lot though: since it only decodes the columns a query needs, it's more than twice as fast as its eager mode, and every single query finishes in under 1.3 seconds. If you're only analysing a few hundred thousand rows of data in a cloud function, that may well be fast enough, and you'll have saved up to 175MB of dependencies.
 
 Pizzlies reads Parquet with its own pure-Python reader. Zstd compression (Polars' default, and what these files use) needs Python 3.14+, or `pip install 'pizzlies[zstd]'` on older versions.
 
