@@ -53,29 +53,17 @@ Everyone loves benchmarks, so alright, here's a few.
 
 All numbers below were measured with Python 3.13 on Linux x86-64 (AMD Ryzen AI 9 465), with Pizzlies 0.2.0 and Narwhals 2.30.0 (both built from the [Narwhals main branch](https://github.com/narwhals-dev/narwhals/commit/fef6010)), Polars 2.2.0, pandas 3.1.1, PyArrow 26.0.1 and DuckDB 2.0.1. Your hardware will give different numbers, so measure your own workload.
 
-### Package size
+### Size and import time
 
-This is how much space each library takes up once installed, including its required dependencies:
+Installed size is how much space each library takes up once installed, including its required dependencies (Narwhals for Pizzlies; NumPy, python-dateutil and tzdata for pandas; polars-runtime-32 for Polars). Wheel size is what you download when you `pip install`, so it's what you pay for in network transfer and installation time. Import time matters most for serverless cold starts and CLIs, where you pay it on every invocation; each number is the median of 100 imports, each in a fresh interpreter.
 
-![Bar chart of installed size: Pizzlies (with Narwhals) 2.6 MB, DuckDB 70 MB, pandas (with NumPy, python-dateutil and tzdata) 97 MB, PyArrow 171 MB, Polars (with polars-runtime-32) 176 MB](/posts/introducing-pizzlies/installed-size.svg)
-
-### Wheel size
-
-The wheel is what you download when you `pip install`, so it's what you pay for in network transfer and installation time:
-
-![Bar chart of wheel size: Pizzlies (with Narwhals) 0.6 MB, DuckDB 25 MB, pandas (with NumPy) 28 MB, Polars (with polars-runtime-32) 53 MB, PyArrow 55 MB](/posts/introducing-pizzlies/wheel-size.svg)
+![Three bar charts comparing Pizzlies, DuckDB, pandas, PyArrow and Polars. Installed size including dependencies: Pizzlies 2.6 MB, DuckDB 70 MB, pandas 97 MB, PyArrow 171 MB, Polars 176 MB. Wheel size: Pizzlies 0.6 MB, DuckDB 25 MB, pandas 28 MB, PyArrow 55 MB, Polars 53 MB. Import time: Pizzlies 30 ms, DuckDB 82 ms, pandas 322 ms, PyArrow 35 ms, Polars 132 ms](/posts/introducing-pizzlies/footprint.svg)
 
 The compiled libraries' wheels are platform-specific (the numbers above are for manylinux x86-64), whereas Pizzlies and Narwhals ship a single `py3-none-any` wheel which works everywhere. If there's no wheel for your platform (a brand-new Python release, say, or Pyodide), the compiled libraries need a Rust or C++ toolchain and can take tens of minutes to build, whereas Pizzlies has nothing to build at all.
 
-### Import times
-
-This matters most for serverless cold starts and CLIs, where you pay it on every invocation. Each number is the median of 100 imports, each in a fresh interpreter:
-
-![Bar chart of import time: Pizzlies 30 ms, PyArrow 35 ms, DuckDB 82 ms, Polars 132 ms, pandas 322 ms](/posts/introducing-pizzlies/import-time.svg)
-
 ### Speed: TPC-H queries
 
-TPC-H doesn't capture everything data scientists do (there are no window functions, for example), but it gives a rough idea of performance.
+[TPC-H](https://www.tpc.org/tpch/) is an industry-standard benchmark of 22 business-style queries (joins, filters, grouped aggregations) over a set of sales tables. For whatever reason it's become the go-to way to compare dataframe libraries, so we'll use it here too. It doesn't capture everything data scientists do (there are no window functions, for example), but it gives a rough idea of performance.
 
 We ran the [Narwhals TPC-H queries](https://github.com/narwhals-dev/narwhals/tree/main/tpch) at scale factor 0.1, where the largest table (`lineitem`) has about 600,000 rows. Each library ran the exact same Narwhals code, and we checked every result against the reference answers. Timings are end to end, including reading the Parquet files: eager runs use `read_parquet` and then run the query, lazy runs use `scan_parquet`, run the query, and `collect`. Each timing is the median of 5 runs, and Pizzlies got all 22 queries right, both eagerly and lazily.
 
