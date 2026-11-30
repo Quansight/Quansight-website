@@ -16,7 +16,7 @@ I know the feeling: you need to analyse a few hundred thousand rows of data and 
 
 Enter Pizzlies: a pure-Python dataframe library with a 0.6 MB wheel (about 90× smaller than Polars' or PyArrow's) which also imports a lot faster than Polars or pandas. The trade-off is speed: on the TPC-H benchmarks it's about 3× slower than pandas and 20× slower than lazy Polars, but for small data in constrained environments that's often a price worth paying.
 
-## Pizzlies: the world's lightest dataframe library
+## Pizzlies: a featherweight dataframe library
 
 In short:
 
@@ -46,6 +46,14 @@ Here's a quick example of what you can do once you've installed it (`pip install
 ```
 
 Note that the output shows "Narwhals DataFrame". That's because Pizzlies is implemented as a [Narwhals plugin](https://narwhals-dev.github.io/narwhals/extending/#creating-a-plugin).
+
+This also means that plain dicts become valid inputs to `nw.from_native`, so if you write your code with Narwhals, switching to a different backend once your data outgrows Pizzlies is a one-line change:
+
+```diff
+- df = nw.from_native({'a': [1,2,3], 'b': [4,4,6]})
++ df = nw.from_native(pl.DataFrame({'a': [1,2,3], 'b': [4,4,6]}))
+  df.group_by('b').agg(a_mean = nw.col('a').mean())
+```
 
 ## Show me the benchmarks!
 
@@ -87,4 +95,4 @@ Give it a go with `pip install pizzlies`, and if you find a bug or a missing fea
 
 ## Acknowledgements
 
-Thank you to Francesco Bruzzesi for having laid the groundwork for this to happen, and to Quansight Labs for some open source time.
+Thank you to [Francesco Bruzzesi](https://github.com/FBruzzesi) for having laid the groundwork for this to happen, and to Quansight Labs for some open source time.
