@@ -1,6 +1,6 @@
 ---
 title: "Pizzlies: the most lightweight dataframe you've never heard of!"
-published: November 30, 2026
+published: December 1, 2026
 authors: [marco-gorelli]
 description: "Extremely lightweight, no dependencies, no compiled code, and Polars' expressive API"
 category: [PyData ecosystem]
