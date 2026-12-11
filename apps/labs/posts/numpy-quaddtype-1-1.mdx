@@ -317,26 +317,26 @@ There was also a quieter one ([#111](https://github.com/numpy/numpy-quaddtype/is
 ---
 ## Performance
 
-Quad precision is not free. All numbers in this section come from one otherwise idle machine: an AMD Ryzen Threadripper 3970X (32 cores, 64 threads) on Linux, with NumPy 2.5.3, numpy-quaddtype 1.1.0 and QBLAS 1.5.0. This is a Zen 2 CPU, so its widest SIMD instructions are AVX2: it has **no AVX-512**, and QBLAS's AVX-512 tier, which works on 8 quads at once, is not measured here.
+Quad precision is not free. All numbers in this section come from one cloud VM with 96 virtual CPUs on an AMD EPYC 9655 (Zen 5, "Turin"), running Linux with the PyPI wheels of NumPy 2.5.3 and numpy-quaddtype 1.1.0, which bundles QBLAS 1.5.0. This CPU supports **AVX-512**, so every QBLAS tier, including the one that works on 8 quads at once, is measured below. Repeated runs agreed to within 0.3%.
 
 ### Elementwise Operations
 
-x86 CPUs have no binary128 instructions, so every quad addition is a short program of integer and float64 operations inside SLEEF. Here is the time per element for a few ufuncs over a 1,000,000-element array on one core, next to float64 and next to mpmath at the same 113-bit precision (timed on 20,000 elements, because it is slow):
+x86 CPUs have no binary128 instructions, so every quad addition is a short program of integer and float64 operations inside SLEEF. Here is the time per element for a few ufuncs over a 1M-element array on one core, next to float64 and next to mpmath at the same 113-bit precision (timed on 20,000 elements, because it is slow):
 
 <figure style={{ textAlign: 'center' }}>
   <img
     src="/posts/numpy-quaddtype-1-1/ufunc-time-per-element.png"
-    alt="Grouped bar chart on a log scale of nanoseconds per element for add, multiply, divide, sqrt, exp, log and sin. float64 takes about 1 nanosecond for arithmetic and 4 to 8 for transcendentals. QuadPrecDType takes 27 to 125 nanoseconds. mpmath takes 950 to 5000 nanoseconds."
+    alt="Grouped bar chart on a log scale of nanoseconds per element for add, multiply, divide, sqrt, exp, log and sin. float64 takes about 1 to 1.5 nanoseconds, except sin at about 10. QuadPrecDType takes 20 to 98 nanoseconds. mpmath takes 600 to 3400 nanoseconds."
     style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
   />
   <figcaption>Figure 3: Time per element, single-threaded. These are elementwise ufuncs, so QBLAS is not involved.</figcaption>
 </figure>
 
-- A quad add or multiply takes about **27 to 30 ns**, against about 1 ns for float64.
-- Depending on the operation, quad is **16 to 68 times slower** than float64. Transcendentals like `sin` (16×) look better than division (68×), because float64's own `sin` is not free either.
-- Quad is **24 to 40 times faster** than mpmath, the usual way to get 113 bits in Python.
+- A quad add or multiply takes about **20 ns**, against about 1 ns for float64.
+- Depending on the operation, quad is **10 to 87 times slower** than float64. The range is wide because float64 itself varies: NumPy has AVX-512 versions of float64 `exp` and `log`, which take about 1 ns here (so quad is 79 to 87 times slower), while float64 `sin` takes about 10 ns (so quad is only 10 times slower). Most of the `exp` gap is SIMD: switching off NumPy's AVX2 and AVX-512 loops with `NPY_DISABLE_CPU_FEATURES` makes float64 `exp` about five times slower.
+- Quad is **23 to 40 times faster** than mpmath, the usual way to get 113 bits in Python.
 
-> **The biggest speed-up left on the table:** these elementwise loops still call SLEEF's *scalar* functions, one element at a time. QBLAS already runs SLEEF's vector functions on 2, 4 or 8 quads per instruction, and bringing that SIMD dispatch to elementwise operations like `add`, `multiply` and `sqrt` is on [our roadmap](#roadmap).
+> **The biggest speed-up left on the table:** these elementwise loops still use *scalar* operations, one element at a time. QBLAS already uses vectorized operations on 2, 4 or 8 quads per instruction, and bringing that SIMD dispatch to elementwise operations like `add`, `multiply` and `sqrt` is on [our roadmap](#roadmap).
 
 ### QBLAS: A BLAS for Quad Precision
 
@@ -351,51 +351,53 @@ In QuadDType, `A @ B` and `np.vecdot` with the default SLEEF backend go straight
 
 ### Matrix Multiplication
 
-To see where the speed comes from, I timed the same 1024 × 1024 quad matrix product in six configurations. Every bar uses the same SLEEF arithmetic, and the three QBLAS kernel tiers return **bit-identical** results (I hashed the outputs), so the differences are entirely about how the work is organized:
+To see where the speed comes from, I timed the same 1024 × 1024 quad matrix product in seven configurations. Every bar uses the same SLEEF arithmetic, and the four QBLAS kernel tiers return **bit-identical** results (I hashed the outputs), so the differences are entirely about how the work is organized:
 
 <figure style={{ textAlign: 'center' }}>
   <img
     src="/posts/numpy-quaddtype-1-1/qblas-matmul-tiers.png"
-    alt="Horizontal bar chart on a log scale of seconds for one 1024 by 1024 quad matmul. Plain loop on 1 core: 83.9 seconds. QBLAS scalar kernels on 1 core: 73.9 seconds. QBLAS SSE2 on 1 core: 45.4 seconds. QBLAS AVX2 on 1 core: 21.7 seconds. QBLAS AVX2 with 32 threads: 0.70 seconds. QBLAS AVX2 with 64 threads: 0.52 seconds."
+    alt="Horizontal bar chart on a log scale of seconds for one 1024 by 1024 quad matmul. Plain loop on 1 thread: 71.2 seconds. QBLAS scalar kernels on 1 thread: 53.1 seconds. QBLAS SSE2 on 1 thread: 41.6 seconds. QBLAS AVX2 on 1 thread: 16.6 seconds. QBLAS AVX-512 on 1 thread: 10.4 seconds. QBLAS AVX2 with 96 threads: 0.45 seconds. QBLAS AVX-512 with 96 threads: 0.29 seconds."
     style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
   />
-  <figcaption>Figure 4: One 1024 × 1024 quad matmul. The plain loop is QuadDType's fallback algorithm (one SLEEF fused multiply-add per term) written in C. The two multi-threaded bars come from the thread-scaling run in Figure 6.</figcaption>
+  <figcaption>Figure 4: One 1024 × 1024 quad matmul. The plain loop is QuadDType's fallback algorithm (one SLEEF fused multiply-add per term) written in C.</figcaption>
 </figure>
 
-- **Blocking alone** (the scalar tier) gives 1.1×. Quad multiplication is so expensive that memory traffic barely matters.
-- **SIMD** does the heavy lifting on one core: SSE2 gives 1.6×, and AVX2 gives **3.4×** over the scalar tier.
-- **Threads** add about 40× on top.
+- **Blocking alone** (the scalar tier) gives 1.3×. Quad multiplication is so expensive that memory traffic is a small part of the cost.
+- **SIMD** does the heavy lifting on one thread: over the scalar tier, SSE2 gives 1.3×, AVX2 3.2× and AVX-512 **5.1×**. AVX-512 is 1.6 times faster than AVX2.
+- **Threads** add about 36× on top.
 
-Altogether that is **162 times faster** than the plain loop: 84 seconds down to 0.52 seconds. On larger matrices with 64 threads, QBLAS sustains about **4.15 GFLOP/s** in quad precision:
+Altogether that is **245 times faster** than the plain loop: 71 seconds down to 0.29 seconds. On larger matrices, QBLAS reaches **10.1 GFLOP/s** in quad precision:
 
 <figure style={{ textAlign: 'center' }}>
   <img
     src="/posts/numpy-quaddtype-1-1/qblas-throughput-by-size.png"
-    alt="Bar chart of quad matmul throughput with 64 threads: 3.19 GFLOP/s at 256 by 256, 3.93 at 512, 3.99 at 1024, 4.15 at 2048 and 4.15 at 4096."
+    alt="Grouped bar chart of quad matmul throughput with 96 threads for AVX2 and AVX-512. AVX2: 4.1 GFLOP/s at 256 by 256, 4.8 at 512, 4.9 at 1024, 6.5 at 2048, 6.6 at 4096 and 7.2 at 8192. AVX-512: 3.3 at 256, 7.3 at 512, 7.6 at 1024, 7.6 at 2048, 10.1 at 4096 and 10.1 at 8192."
     style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
   />
-  <figcaption>Figure 5: Throughput levels off at about 4.15 GFLOP/s for 2048 × 2048 and larger.</figcaption>
+  <figcaption>Figure 5: With AVX-512, throughput levels off at about 10.1 GFLOP/s for 4096 × 4096 and larger.</figcaption>
 </figure>
+
+AVX-512 wins at every size except the smallest, 256 × 256, where neither tier gets near its peak on 96 threads. For scale, NumPy's own float64 matmul (OpenBLAS, using its AVX-512 kernels on 64 threads, the most its build allows) reaches 2,354 GFLOP/s at 8192 × 8192 on the same machine, about 230 times more. That gap is the price of 113-bit arithmetic done in software.
 
 ### Multithreaded Scaling
 
-Quad GEMM is compute-bound, since each fused multiply-add is dozens of instructions, so it should parallelize well. It does:
+Quad GEMM is compute-bound, since each fused multiply-add is dozens of instructions, so it should parallelize well. Here is a 2048 × 2048 product on 1 to 96 threads:
 
 <figure style={{ textAlign: 'center' }}>
   <img
     src="/posts/numpy-quaddtype-1-1/qblas-thread-scaling.png"
-    alt="Line chart of speed-up over one thread for a 1024 by 1024 quad matmul, from 1 to 64 threads, with a dashed perfect-scaling line up to 32 threads. QBLAS reaches 15.0 times at 16 threads and 29.3 times at 32 threads, dips to about 21 times at 40 threads, and reaches 39.8 times at 64 threads."
+    alt="Line chart of speed-up over one thread for a 2048 by 2048 quad matmul, from 1 to 96 threads, with a dashed perfect-scaling line. Both AVX2 and AVX-512 reach about 15.4 times at 16 threads and 29 to 30 times at 32 threads. AVX2 then reaches 40.0 times at 64 threads and 50.3 times at 96. AVX-512 levels off at about 38 times from 48 threads and is 36.4 times at 96."
     style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
   />
-  <figcaption>Figure 6: QBLAS speed-up over one thread on a 32-core, 64-thread CPU. Linear axes, so perfect scaling is the dashed diagonal.</figcaption>
+  <figcaption>Figure 6: QBLAS speed-up over its own one-thread time on 96 virtual CPUs. Linear axes, so perfect scaling is the dashed diagonal.</figcaption>
 </figure>
 
-QBLAS stays close to perfect up to 16 threads (15.0×, 94% efficiency) and reaches **29.3× on 32 threads**, one per physical core. Past 32, threads start sharing cores through SMT, and the result depends on how evenly the work splits: 64 threads reach 39.8×, but 40 threads only 21×. QBLAS gives each thread about two equal column blocks of the result, so with 40 threads, the 8 cores that run two threads each finish last and hold everyone else up. (At this size each 40-thread block is also 13 columns wide, which the 4-column micro-kernel pads to 16.) At 64 threads every core runs two threads, and the load is even again.
+Both tiers stay close to perfect up to 16 threads (15.4×, 96% efficiency) and reach **about 30× on 32 threads**. Past that, the gains slow down. AVX2 keeps climbing to 50× on 96 threads, while AVX-512 levels off at about 38× from 48 threads. Speed-up is measured against each tier's own one-thread time, though, and AVX-512 starts 1.6 times faster, so it is still the faster tier at every thread count: its best time is 2.17 seconds on 64 threads, against 2.64 seconds for AVX2 on 96.
 
 ---
 ## Accuracy
 
-Why pay 30 times more per operation? Because some problems lose digits faster than float64 has them.
+Why pay 10 to 87 times more per operation? Because some problems lose digits faster than float64 has them.
 
 A dot product shows this well. When large positive and negative terms nearly cancel, the answer is small, and the rounding errors made on the large terms can swamp it. The **condition number**, 2 Σ|*x*<sub>*i*</sub>*y*<sub>*i*</sub>| / |Σ *x*<sub>*i*</sub>*y*<sub>*i*</sub>|, measures how strong that cancellation is, and every factor of 10 in it costs about one correct digit.
 
@@ -428,9 +430,9 @@ Here is where the project is heading, grouped into three directions. These come 
 
 **2. Faster quad, and quad linear algebra**
 - SIMD for elementwise ufuncs, using QBLAS's dispatch so that `add`, `multiply`, `sqrt` and friends work on 2, 4 or 8 quads at a time instead of one.
-- Faster GEMM micro-kernels, and spreading GEMM's work more evenly across threads, so thread counts like 40, which leave some cores doing double duty, stop holding the others up.
+- Faster GEMM micro-kernels, and better scaling past 32 threads, where the AVX-512 tier currently levels off at about 38×.
 - Vectorized level-2 routines: `gemv` is fully vectorized, but `ger`, `symv` and `trsv` still fall back to a slower path.
-- Running the AVX-512 tier on real AVX-512 hardware in CI and benchmarks. It is built and selected automatically on such CPUs, but no CI machine has tested it yet.
+- Testing the AVX-512 tier in CI. It is built and selected automatically on AVX-512 CPUs, and the benchmarks above ran on it, but no CI machine tests it yet.
 - QBLAS in Windows builds, where it does not compile with MSVC yet.
 - A quad `solve`, LU, Cholesky and QR built on QBLAS. [Matt Haberland](https://github.com/mdhaber) asked for a quad linear solve in the roadmap discussion, and QBLAS already has `gemm` and `trsm`, the building blocks. Longer term, `np.linalg` itself only accepts NumPy's built-in types, and teaching it to use registered loops is a NumPy change worth making.
 
