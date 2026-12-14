@@ -441,6 +441,7 @@ Here are our plans for where the project is heading, grouped into three directio
 - A formatting hook so quad arrays print nicely under every `np.set_printoptions` mode ([#19](https://github.com/numpy/numpy-quaddtype/issues/19)).
 
 **2. Faster quad, and quad linear algebra**
+- Correctly rounded arithmetic in the SLEEF backend. SLEEF computes addition, multiplication, division and square root with about 159 bits of precision and then rounds to quad, which can round the wrong way when the exact result is almost exactly halfway between two quad numbers. For example, `1 + (2**-113 + 2**-225)` gives `1` instead of `1 + 2**-112`. A cheap check on those extra bits, with an exact fallback for the rare close cases, would give the results IEEE 754 requires without slowing down the common case.
 - SIMD for elementwise ufuncs, using QBLAS's dispatch so that `add`, `multiply`, `sqrt` and friends work on 2, 4 or 8 quads at a time instead of one.
 - Faster GEMM micro-kernels, and better scaling past 32 threads: splitting columns between threads so that blocks are not padded up to the kernel width, which today wastes thread counts like 40 and almost a third of the AVX-512 work on 96 threads.
 - Vectorized level-2 routines: `gemv` is fully vectorized, but `ger`, `symv` and `trsv` still fall back to a slower path.
