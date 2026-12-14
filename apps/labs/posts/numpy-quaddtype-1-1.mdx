@@ -12,7 +12,7 @@ hero:
   imageAlt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, 128-bit floating point for NumPy, on every platform."
 ---
 
-Hi again! I'm [Swayam Singh](https://github.com/SwayamInSync/). Two years ago I wrote [Numpy QuadDType: Quadruple Precision for Everyone](https://labs.quansight.org/blog/numpy-quaddtype-blog) at the end of my Quansight internship, about a prototype that worked on my machine and a list of "next steps". Over the past two years, that prototype has become **NumPy QuadDType 1.1**: a stable package under the [NumPy GitHub organization](https://github.com/numpy/numpy-quaddtype) with wheels for Linux, macOS and Windows, a [documentation site](https://numpy.org/numpy-quaddtype/), a BLAS library of its own, and a trail of fixes inside NumPy that every user-defined dtype now benefits from.
+Hi again! I'm [Swayam Singh](https://github.com/SwayamInSync/). Two years ago I wrote [Numpy QuadDType: Quadruple Precision for Everyone](https://labs.quansight.org/blog/numpy-quaddtype-blog) at the end of my Quansight internship, about a prototype that worked on my machine and a list of "next steps". Over the past two years, that prototype has become **NumPy QuadDType 1.1**: a stable package under the [NumPy GitHub organization](https://github.com/numpy/numpy-quaddtype) with wheels for Linux, macOS and Windows, a [documentation site](https://numpy.org/numpy-quaddtype/), a BLAS library of its own, and a series of fixes in NumPy itself that benefit every user-defined dtype.
 
 Many calculations only need double or single precision, but some scientific computations need more. NumPy's higher-precision `np.longdouble` is a different format on every platform, so how many digits you get depends on the machine your code runs on, and sometimes it is no more than `float64`. With QuadDType, high-precision code is portable: a `QuadPrecDType()` array is IEEE 754 binary128, with 113 bits of significand, on Linux, macOS and Windows alike, and `pip install numpy-quaddtype` is all it takes.
 
@@ -62,14 +62,14 @@ The 2024 post ended with a list of next steps. The first two were about getting 
 | What we promised in 2024 | What actually happened |
 | --- | --- |
 | Wheels on PyPI and conda-forge | Done. The first wheels reached PyPI in July 2025, [v0.1.0](https://pypi.org/project/numpy-quaddtype/0.1.0/) followed in September, and `numpy_quaddtype` is now on conda-forge. |
-| A public announcement and community feedback | You are reading it, and the community did not wait for us: many of the bugs below were found by users. |
+| A public announcement and community feedback | You are reading it. Users did not wait for it, though, and found many of the bugs described below. |
 
-And a few things happened that were not on the list at all: a BLAS library for quad precision called **QBLAS**, a move to its own repository in the NumPy organization, free-threaded Python support, and a series of fixes inside NumPy itself that QuadDType's bug reports set off.
+Several things that were not on the list also happened: a BLAS library for quad precision called **QBLAS**, a move to its own repository in the NumPy organization, free-threaded Python support, and a series of fixes inside NumPy itself that QuadDType's bug reports set off.
 
 ---
 ## The Problem with np.longdouble
 
-First, the problem, as the people who ran into it describe it.
+Before talking about the solution, let's look at the problem, using examples from the people who ran into it.
 
 ### Floating-Point Basics
 
@@ -80,7 +80,7 @@ Every floating-point number's binary representation consists of three parts: a s
 '0.100000000000000005551115123126'
 ```
 
-The error shows up in the 18th significant digit. That is what 53 bits of significand buy you: about 16 correct decimal digits.
+The error shows up in the 18th significant digit. Specifically, 53 bits of significand only get you about 16 correct decimal digits.
 
 The IEEE 754 standard makes this layout the same on every machine. The original 1985 standard defined single and double precision (binary32 and binary64), and the 2008 revision added binary16 and **binary128**. Binary128 has 15 exponent bits and 112 fraction bits, or about 34 decimal digits. NumPy has a portable dtype for binary16, binary32 and binary64, but not for binary128.
 
@@ -99,7 +99,7 @@ NumPy does have `np.longdouble`, and on most 64-bit Linux machines there is even
 
 So on Linux x86-64, `np.float128` is 80 bits of number plus 48 bits of padding, and on Windows and Apple silicon it does not exist at all.
 
-`np.longdouble` is the more honest of the two names: it promises only "whatever your C compiler calls `long double`". But that honesty does not help much when the answer is four different formats across six common platforms. In practice, code can pass every test on the machine you develop on and then fail on CI on a platform you never use, and reproducing that failure means first setting up a machine, an emulator or a CI job you have never needed before.
+`np.longdouble` is the more accurate of the two names, since it only promises "whatever your C compiler calls `long double`". That still does not help much when the answer is four different formats across six common platforms. In practice, code can pass every test on the machine you develop on and then fail in CI on a platform you never use, and reproducing that failure means first setting up a machine, an emulator or a CI job you have never needed before.
 
 <figure style={{ textAlign: 'center' }}>
   <img
@@ -123,7 +123,7 @@ To see how much the lack of a binary128 type hurts, I searched GitHub for issue 
   <figcaption>Figure 2: Issues about longdouble and float128 by the year they were opened. The 2012 spike is the migration from NumPy's old Trac tracker, so some of these reports are even older.</figcaption>
 </figure>
 
-Reading through them, the same four stories keep coming back:
+Reading through them, four kinds of problems come up again and again:
 
 1. **float128 is not 128 bits.** A TensorFlow test [overflows on ppc64le but works on x86-64](https://github.com/numpy/numpy/issues/10281) (26 comments). On an M2 Mac, a NumPy development build briefly exposed an [`np.float128` that was only 8 bytes and printed garbage](https://github.com/numpy/numpy/issues/22796). And ["`np.float128` is a confusing name"](https://github.com/numpy/numpy/issues/10288) has been open since 2017, with 35 comments. On Numba, a user summed it up: *"numpy.float128 is sadly still not 128 bit"* ([numba#8830](https://github.com/numba/numba/issues/8830)).
 2. **Precision quietly disappears.** Astronomers timing pulsars need nanosecond precision over decades and so use longdouble. They found that [a NumPy string parses to fewer digits than it should](https://github.com/numpy/numpy/issues/15608) and that [Astropy's `Time` forces longdouble down to float64](https://github.com/astropy/astropy/issues/9341). Furthermore, NumPy's own [`np.savetxt` only writes up to float64 precision](https://github.com/numpy/numpy/issues/10436).
@@ -138,12 +138,12 @@ Alternatives for higher-precision floating point existed before QuadDType, but e
 - **`np.longdouble`**: As detailed above, `np.longdouble` is built into NumPy and fast on x86, but its format and precision vary across platforms.
 - **Double-double**: The double-double format gives about 31 digits and is much faster than mpmath. It is available as `np.longdouble` on ppc64le or through the [xprec](https://github.com/tuwien-cms/xprec) package, which adds a `ddouble` dtype. It is not an IEEE format: it keeps float64's exponent range, so `1e300 * 1e10` overflows (xprec's `ddouble` even returns `nan`), and its operations can be off by a few units in the last place.
 
-What people wanted was **IEEE binary128 as a real NumPy dtype, giving the same answer on every platform, at compiled speed.**
+What people actually wanted was **true IEEE binary128 quad precision, as a real NumPy dtype, giving the same answer on every platform, at compiled speed.**
 
 ---
 ## Project Timeline
 
-QuadDType is older than my involvement, so here is the whole timeline:
+QuadDType started before I got involved, so here is the full timeline:
 
 - **August 2022**: [Peyton Murray](https://github.com/peytondmurray) starts `quaddtype` in [numpy-user-dtypes](https://github.com/numpy/numpy-user-dtypes), based on [Sebastian Berg](https://github.com/seberg)'s SciPy 2022 example DType.
 - **August 2024**: during my internship, [numpy-user-dtypes#98](https://github.com/numpy/numpy-user-dtypes/pull/98) rewrites it using SLEEF, and [#102](https://github.com/numpy/numpy-user-dtypes/pull/102) adds the alternative longdouble backend in September, just before the first blog post.
@@ -171,7 +171,7 @@ conda install -c conda-forge numpy_quaddtype
 
 Version 1.1 has wheels for CPython 3.12, 3.13 and 3.14 on Linux x86-64, macOS (Apple silicon and Intel) and Windows, plus free-threaded 3.14t wheels on Linux, macOS and Windows. It needs NumPy 2.5.3 or newer.
 
-The basics look exactly like any other dtype.
+Using it looks just like using any other dtype:
 
 ```python
 >>> import numpy as np
@@ -225,9 +225,9 @@ The two backends from the first post are still here. `QuadPrecDType()` (or `Quad
 ---
 ## Changes in NumPy for User-Defined DTypes
 
-Here is something I did not expect when I started: a lot of my work was not in QuadDType at all. NumPy's new DType API lets an outside package define a dtype, but many parts of NumPy were written long before that API existed and still assume they know every dtype in advance. As Nathan put it in [numpy-quaddtype#78](https://github.com/numpy/numpy-quaddtype/pull/78): *"It's often annoying that we don't have a realistic new-style user dtype available for testing."* QuadDType became that dtype, and it ran into many of these assumptions.
+When I started, I did not expect that a lot of my work would not be in QuadDType at all. NumPy's new DType API lets an outside package define a dtype, but many parts of NumPy were written long before that API existed and still assume they know every dtype in advance. As Nathan put it in [numpy-quaddtype#78](https://github.com/numpy/numpy-quaddtype/pull/78): *"It's often annoying that we don't have a realistic new-style user dtype available for testing."* QuadDType became that dtype, and it ran into many of these assumptions.
 
-Today NumPy's own CI installs `numpy_quaddtype` in one of its macOS jobs and runs tests against it, so a NumPy change that breaks user DTypes shows up before a release does. Here is what we fixed, usually by filing an issue with a reproducer and then, often, the fix.
+Today NumPy's own CI installs `numpy_quaddtype` in one of its macOS jobs and runs tests against it, so a NumPy change that breaks user DTypes shows up before a release does. Over the past two years, we fixed many of these problems by filing bug reports with a reproducer, and often the pull request with the fix as well.
 
 ### np.finfo Support and the Removal of MachAr
 
@@ -244,7 +244,7 @@ On the QuadDType side, [numpy-user-dtypes#165](https://github.com/numpy/numpy-us
 
 ### Printing User-Defined Floating-Point Types
 
-In [numpy#30796](https://github.com/numpy/numpy/issues/30796) I described what I called the "two Dragon4s" problem. QuadDType ships its own Dragon4 so that a quad value prints with all of its digits. But because `QuadPrecision` subclasses `np.floating`, NumPy's array printer sent quad arrays to its *own* float formatter, which converted every element with `PyFloat_AsDouble`. When these were printed with more than 16 digits, Dragon4 would happily invent digits from the float64 value, **printing numbers that were not in the array**.
+In [numpy#30796](https://github.com/numpy/numpy/issues/30796) I described what I called the "two Dragon4s" problem. QuadDType ships its own copy of Dragon4, the algorithm NumPy uses to print floating-point numbers, so that a quad value prints with all of its digits. But because `QuadPrecision` subclasses `np.floating`, NumPy's array printer sent quad arrays to its *own* float formatter, which converted every element with `PyFloat_AsDouble`. When these were printed with more than 16 digits, Dragon4 filled in the extra digits from the rounded float64 value, so the output showed **numbers that were not in the array**.
 
 That was fixed by [numpy#30798](https://github.com/numpy/numpy/pull/30798), from community contributor [@shreyaghorui222004](https://github.com/shreyaghorui222004), which shipped in **NumPy 2.5**: user-defined floating dtypes no longer go through the float64 path. The longer-term idea from the discussion is a formatting hook on the DType itself, so that a dtype can take part in `np.set_printoptions` properly.
 
@@ -267,19 +267,19 @@ On the QuadDType side, v1.1's [#124](https://github.com/numpy/numpy-quaddtype/pu
 
 ### Copyswap, Promoters, Python Scalars and Thread Safety
 
-A few more, briefly:
+Here are a few more, in brief:
 
 - **Segfaults through `copyswap`.** Joren found that `QuadPrecision(1).byteswap()` [segfaults every time](https://github.com/numpy/numpy-quaddtype/issues/13), and Juniper found [the same for `np.place`](https://github.com/numpy/numpy-quaddtype/issues/7). The cause, written up in [numpy#30795](https://github.com/numpy/numpy/issues/30795), is that several NumPy functions call the legacy `copyswap` slot without checking it, and for new-style DTypes it is `NULL` by design: Sebastian's view is that byte swapping should go through casting. [numpy#32151](https://github.com/numpy/numpy/pull/32151) by Nathan turned those crashes into clear `TypeError`s in NumPy 2.5.2, and since NumPy 2.5, `np.place` takes a casting path and works with QuadDType. `byteswap()` itself still has no real implementation, and fixing that is on our roadmap [below](#roadmap).
-- **Promoters that changed NumPy for everyone.** A promoter tells NumPy which loop to use for a mix of dtypes. In [numpy-quaddtype#76](https://github.com/numpy/numpy-quaddtype/issues/76) we learned that registering a promoter without a QuadDType input changes the result of calls that involve no quad arrays at all, *as soon as the package is imported*. [#78](https://github.com/numpy/numpy-quaddtype/pull/78) fixed it, and Nathan's [#120](https://github.com/numpy/numpy-quaddtype/pull/120) unified the promoters to match NumPy's own behavior. The flip side is that `np.add(f64, f64, dtype=QuadPrecDType)` cannot work today, which led to [numpy#33208](https://github.com/numpy/numpy/issues/33208), a proposal for promoters that only apply when the output dtype is explicitly requested.
+- **Promoters that changed NumPy for everyone.** A promoter tells NumPy which loop to use for a mix of dtypes. In [numpy-quaddtype#76](https://github.com/numpy/numpy-quaddtype/issues/76) we learned that registering a promoter without a QuadDType input changes the result of calls that involve no quad arrays at all, *as soon as the package is imported*. [#78](https://github.com/numpy/numpy-quaddtype/pull/78) fixed it, and Nathan's [#120](https://github.com/numpy/numpy-quaddtype/pull/120) unified the promoters to match NumPy's own behavior. As a consequence of that fix, `np.add(f64, f64, dtype=QuadPrecDType)` cannot work today, which led to [numpy#33208](https://github.com/numpy/numpy/issues/33208), a proposal for promoters that only apply when the output dtype is explicitly requested.
 - **Python scalars.** When you write `quad_array + 1`, NumPy converts the `1` to the dtype's *default* descriptor first and only then casts it to the descriptor the loop picked. For a parametric dtype like ours, that intermediate step can be lossy or refused. [numpy#33270](https://github.com/numpy/numpy/issues/33270) proposes letting a DType opt in to converting Python scalars straight into the resolved descriptor, which is what NumPy already does privately for its own types.
 - **Thread safety at registration.** Most recently, a flaky free-threaded test ([numpy#33545](https://github.com/numpy/numpy/issues/33545)) showed that registering legacy user DTypes from several threads at once was not safe: the global table of legacy user dtypes could be corrupted, and with two concurrent registrations of the same scalar type, one mapping could be silently lost. I opened fixes for both races, [numpy#33552](https://github.com/numpy/numpy/pull/33552) and [numpy#33556](https://github.com/numpy/numpy/pull/33556), and both are still open.
 
-None of these is specific to quad precision. Every new dtype, whether it is a unit-aware float, a bfloat16 or a decimal, runs into the same assumptions, and now fewer of them are left.
+None of these issues are specific to quad precision. Every new dtype, whether a unit-aware float, a bfloat16 or a decimal type, runs into the same assumptions, and fewer of them are left now.
 
 ---
 ## Platform and Build Bugs
 
-The moment a package is on PyPI, it runs on machines you have never seen. Here are my favorite bugs from the last two years.
+Once a package is on PyPI, it runs on machines its developers have never seen. Here are the most interesting platform and build bugs we ran into over the last two years.
 
 ### Illegal Instructions on CPUs Without FMA
 
@@ -300,11 +300,11 @@ Since then, every pull request runs the full test suite under SDE, emulating bot
 
 ### The Smallest Subnormal on macOS and Windows
 
-Juniper noticed in [#28](https://github.com/numpy/numpy-quaddtype/issues/28) that `smallest_subnormal` was wrong on macOS: it returned `3.36e-4932`, the smallest *normal* number, instead of 2<sup>−16494</sup>. On Linux, SLEEF's `Sleef_quad` is the compiler's `__float128`, and the constant is a hex float literal. On macOS and Windows, there is no `__float128`, so SLEEF builds the value from its bits with a helper function, and the subnormal case did not survive that path. [numpy-user-dtypes#141](https://github.com/numpy/numpy-user-dtypes/pull/141) patched it so every platform returns the same value, and the `np.finfo` tests now check `smallest_subnormal` on every platform CI builds for.
+Juniper noticed in [#28](https://github.com/numpy/numpy-quaddtype/issues/28) that `smallest_subnormal` was wrong on macOS: it returned `3.36e-4932`, the smallest *normal* number, instead of 2<sup>−16494</sup>. On Linux, SLEEF's `Sleef_quad` is the compiler's `__float128`, and the constant is a hex float literal. On macOS and Windows, there is no `__float128`, so SLEEF builds the value from its bits with a helper function, and that helper did not handle the subnormal case correctly. [numpy-user-dtypes#141](https://github.com/numpy/numpy-user-dtypes/pull/141) patched it so every platform returns the same value, and the `np.finfo` tests now check `smallest_subnormal` on every platform CI builds for.
 
 ### A Data Race in Dragon4 Printing
 
-While reviewing that same PR, Nathan ran the tests on a free-threaded Python build with my temporary mutex removed, and got a segfault inside `BigInt_Multiply` in our Dragon4. ThreadSanitizer showed the cause: Dragon4 kept its big-integer scratch space in one static buffer, and two threads calling `repr()` on quad values at the same time wrote over each other. The fix makes that buffer thread-local. Getting there took a detour: NumPy's `NPY_TLS` macro only works when the build defines some `HAVE_` checks, so QuadDType's `meson.build` now probes for the compiler's thread-local storage keyword itself, the same way NumPy's build does. Today the free-threaded 3.14t wheels on Linux and macOS run the whole test suite with [pytest-run-parallel](https://github.com/Quansight-Labs/pytest-run-parallel), ten threads at a time. If you maintain a C extension, the [Python free-threading guide](https://py-free-threading.github.io/thread_sanitizer/) is the place to start.
+While reviewing [#141](https://github.com/numpy/numpy-user-dtypes/pull/141), Nathan ran the tests on a free-threaded Python build with my temporary mutex removed, and got a segfault inside `BigInt_Multiply` in our Dragon4. ThreadSanitizer showed the cause: Dragon4 kept its big-integer scratch space in one static buffer, and two threads calling `repr()` on quad values at the same time wrote over each other. The fix makes that buffer thread-local. Getting there took a detour, because NumPy's `NPY_TLS` macro only works when the build defines some `HAVE_` checks, so QuadDType's `meson.build` now probes for the compiler's thread-local storage keyword itself, the same way NumPy's build does. Today the free-threaded 3.14t wheels on Linux and macOS run the whole test suite with [pytest-run-parallel](https://github.com/Quansight-Labs/pytest-run-parallel), ten threads at a time. If you maintain a C extension, the [Python free-threading guide](https://py-free-threading.github.io/thread_sanitizer/) is a good place to start.
 
 ### OpenMP Thread Settings
 
@@ -312,7 +312,7 @@ QBLAS uses OpenMP for multithreading, and early versions of QuadDType set the Op
 
 ### Mixing the SLEEF and longdouble Backends
 
-Having two backends is great until values move between them. Two problems showed up in 2026:
+Having two backends causes problems when values move between them. Two such problems showed up in 2026:
 
 - **Casts went through float64.** In [#112](https://github.com/numpy/numpy-quaddtype/issues/112), `quad_to_quad_strided_loop` converted between SLEEF and longdouble with `double` in the middle. A value like `1 + 2**-60` is exact in both x87 long double and binary128, but came out as `1.0`. [#117](https://github.com/numpy/numpy-quaddtype/pull/117), a draft planned for after 1.1, makes the casts direct.
 - **Operations disagreed on the common backend.** `np.result_type` and `np.concatenate` picked SLEEF, while ufuncs picked longdouble ([#113](https://github.com/numpy/numpy-quaddtype/issues/113)). Until the casts are exact and there is one rule, [#122](https://github.com/numpy/numpy-quaddtype/pull/122) proposes refusing to mix backends with a clear `TypeError: Cannot mix QuadPrecision backends 'sleef' and 'longdouble'`. That PR is also what led to [numpy#33270](https://github.com/numpy/numpy/issues/33270) above.
@@ -356,7 +356,7 @@ In QuadDType, `A @ B` and `np.vecdot` with the default SLEEF backend go straight
 
 ### Matrix Multiplication
 
-To see where the speed comes from, I timed the same 1024 × 1024 quad matrix product in seven configurations. Every bar uses the same arithmetic, and the four QBLAS kernel tiers return **bit-identical** results
+To see where the speed comes from, I timed the same 1024 × 1024 quad matrix product in seven configurations. Every bar uses the same arithmetic, and the four QBLAS kernel tiers return **bit-identical** results.
 
 <figure style={{ textAlign: 'center' }}>
   <img
@@ -422,7 +422,7 @@ To test this, I built 64-term dot products with a chosen condition number, using
   <figcaption>Figure 7: Correct digits of a 64-term dot product as cancellation grows, median of 10 samples per point. float64 uses np.dot, longdouble uses np.dot on np.longdouble arrays, and quad uses np.vecdot (QBLAS).</figcaption>
 </figure>
 
-Each format runs out of digits once the condition number passes 1/epsilon: float64 at about 10<sup>16</sup>, 80-bit longdouble (`np.longdouble` on this x86-64 machine) at about 10<sup>19</sup>, and quad at about 10<sup>34</sup>, **18 orders of magnitude** after float64. Between 10<sup>16</sup> and 10<sup>34</sup>, float64 returns no correct digits while quad still returns many.
+Each format runs out of digits once the condition number passes 1/epsilon: float64 at about 10<sup>16</sup>, 80-bit longdouble (`np.longdouble` on this x86-64 machine) at about 10<sup>19</sup>, and quad at about 10<sup>34</sup>, **18 orders of magnitude** later than float64. Between 10<sup>16</sup> and 10<sup>34</sup>, float64 returns no correct digits while quad still returns many.
 
 One caveat: QuadDType stores values in the IEEE binary128 format, but with the default SLEEF backend its arithmetic comes from SLEEF, which does not promise the correctly rounded results IEEE 754 requires. The [SLEEF documentation](https://sleef.org/quad.xhtml) gives an error bound of 0.5000000001 ULP for addition, subtraction, multiplication, division, square root and fused multiply-add, slightly looser than the 0.5 ULP of correct rounding. That bound only leaves room for a result other than the correctly rounded one when the exact value lies within 10<sup>−10</sup> ULP of the halfway point between two neighboring quad numbers.
 
