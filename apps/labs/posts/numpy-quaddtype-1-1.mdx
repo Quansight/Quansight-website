@@ -1,0 +1,264 @@
+---
+title: "NumPy QuadDType: portable and fast quadruple precision"
+authors: [swayam-singh]
+published: December 23, 2026
+description: "Two years after the first prototype, NumPy QuadDType 1.1 brings IEEE 754 quadruple precision to NumPy on Linux, macOS and Windows, with QBLAS for fast linear algebra and fixes in NumPy itself that help every new dtype."
+category: [Numerical Computing, PyData ecosystem]
+featuredImage:
+  src: /posts/numpy-quaddtype-1-1/feature.png
+  alt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, portable and fast quadruple precision for NumPy."
+hero:
+  imageSrc: /posts/numpy-quaddtype-1-1/hero.png
+  imageAlt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, portable and fast quadruple precision for NumPy."
+---
+
+Hello again! I'm [Swayam Singh](https://github.com/SwayamInSync/). So two years ago I wrote [Numpy QuadDType: Quadruple Precision for Everyone](https://labs.quansight.org/blog/numpy-quaddtype-blog) at the end of my Quansight internship, about a prototype that worked on my machine and a list of "next steps". Over the past two years, that prototype has become **NumPy QuadDType 1.1**, a stable package under the [NumPy GitHub organization](https://github.com/numpy/numpy-quaddtype) with wheels for Linux, macOS and Windows, a [documentation site](https://numpy.org/numpy-quaddtype/) and a BLAS library of its own.
+
+Now this post is about what it took us to get there. A new float type only feels native in NumPy if NumPy treats it like one of its own, right? It also has to be fast enough to use, and it has to give you something that float64 (or longdouble) cannot. So the post follows three threads. First, the fixes we made in NumPy itself so that new dtypes like ours work. Then QBLAS and performance, and finally what quad precision buys you in accuracy.
+
+It is also the written companion to my SciPy India 2026 talk, *NumPy-QuadDType: A cross-platform 128-bit floating point data-type for NumPy*.
+
+Alright, let's have a look at the complete timeline of `numpy-quaddtype` development:
+
+- **August 2022**: [Peyton Murray](https://github.com/peytondmurray) starts `quaddtype` in [numpy-user-dtypes](https://github.com/numpy/numpy-user-dtypes), based on [Sebastian Berg](https://github.com/seberg)'s SciPy 2022 example DType.
+- **August 2024**: during my internship, we overhaul the whole codebase in [numpy-user-dtypes#98](https://github.com/numpy/numpy-user-dtypes/pull/98) to use SLEEF at its core, and [#102](https://github.com/numpy/numpy-user-dtypes/pull/102) adds the alternative longdouble backend in September, just before the first blog post.
+- **July 2025**: [#100](https://github.com/numpy/numpy-user-dtypes/pull/100) sets up packaging and the first wheels (0.0.1) reach PyPI, and [#116](https://github.com/numpy/numpy-user-dtypes/pull/116) adds matrix multiplication powered by QBLAS.
+- **September 2025**: [v0.1.0](https://pypi.org/project/numpy-quaddtype/0.1.0/) is published on PyPI, with wheels up to Python 3.14 and an sdist, followed two weeks later by a [big-endian CI job](https://github.com/numpy/numpy-user-dtypes/pull/152) running under QEMU.
+- **October 2025 to January 2026**: [v1.0.0](https://github.com/numpy/numpy-quaddtype/releases/tag/v1.0.0) ships, and QuadDType gets its own home at [numpy/numpy-quaddtype](https://github.com/numpy/numpy-quaddtype). On the way there, about two dozen new ufuncs land in just ten days, NumPy 2.4 learns to answer `np.finfo` for user DTypes, and 1.0 arrives with a documentation site, type stubs, pickling, hashing and string casts.
+- **November and December 2026**: [v1.1.0](https://github.com/numpy/numpy-quaddtype/releases/tag/v1.1.0) ships with `np.vecdot` on top of QBLAS 1.5, and a week later [numpy#31574](https://github.com/numpy/numpy/pull/31574) is merged, so from NumPy 2.6 `np.dot`, `np.inner` and `np.tensordot` work with QuadDType too.
+
+So grab your favorite beverage (*a quad espresso is still the recommended choice*), and let's go.
+
+---
+## Table of contents
+
+- [Why quad precision](#why-quad-precision)
+- [Getting started](#getting-started)
+- [Fixing NumPy along the way](#fixing-numpy-along-the-way)
+- [Performance](#performance)
+- [Accuracy](#accuracy)
+- [What's next](#whats-next)
+- [Thank you](#thank-you)
+
+---
+## Why quad precision
+
+Alright, here is the bigger picture in brief. NumPy's higher-precision `np.longdouble` is a different format on every platform. It is 80-bit x87 extended precision on Linux x86-64, the same type as `double` on Windows and Apple silicon, IEEE binary128 on Linux aarch64, and a pair of float64s on ppc64le. So how many digits you get depends on the machine your code runs on, and code that passes its tests on one machine can fail in CI on another. The [first post](https://labs.quansight.org/blog/numpy-quaddtype-blog) covers this in detail.
+
+<figure style={{ textAlign: 'center' }}>
+  <img
+    src="/posts/numpy-quaddtype-1-1/meme-is-this-quad-precision.jpg"
+    alt="The Is This A Pigeon meme. A man labelled Me, on x86-64 Linux points at a butterfly labelled np.float128, 80 bits plus 48 bits of padding. The caption reads: Is this quad precision?"
+    style={{ display: 'inline-block', width: '55%', height: 'auto' }}
+  />
+  <figcaption>Figure 1: It is not.</figcaption>
+</figure>
+
+And this hurts real projects. [PINT](https://github.com/nanograv/PINT), the pulsar timing package used by the NANOGrav collaboration, needs more digits than float64 has, so it relies on an 80- or 128-bit `np.longdouble`. On a Mac with Apple silicon that's just float64, so [PINT's README](https://github.com/nanograv/PINT/blob/master/README.rst) asks you to run it inside a Linux container or under Rosetta instead.
+
+> Imagine switching your whole Python setup just to get a few more digits!
+
+Then there is [Compression Safeguards](https://doi.org/10.5194/gmd-19-11265-2026) (Tyree et al., 2026) by [Juniper Tyree](https://github.com/juntyr), a tool for building trust into lossy data compression. When it converts 64-bit integer data to floats, nothing may be lost, but float64 holds integers exactly only up to 2<sup>53</sup>. Quad holds every 64-bit integer exactly, so that's where QuadDType comes in.
+
+And they're not alone. I searched GitHub for issue titles mentioning `longdouble`, `float128`, `float96`, `complex256`, quad or extended precision, in NumPy and in libraries built on it, and found **125 issues**, 92 in [numpy/numpy](https://github.com/numpy/numpy) (21 of them still open) and 33 more across SciPy, h5py, PINT, Apache Arrow, Numba, Matplotlib, Astropy, Zarr and JAX.
+
+<figure style={{ textAlign: 'center' }}>
+  <img
+    src="/posts/numpy-quaddtype-1-1/longdouble-issues-by-year.png"
+    alt="Bar chart of 125 GitHub issues about longdouble or float128 by year opened, from 2012 to 2026, split into numpy/numpy and other libraries. 2012 has 27 issues, mostly migrated from NumPy's old Trac tracker; every later year has between 2 and 13."
+    style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
+  />
+  <figcaption>Figure 2: Issues about longdouble and float128 by the year they were opened. The 2012 spike is the migration from NumPy's old Trac tracker, so some of these reports are even older.</figcaption>
+</figure>
+
+Most of these issues are about portability, where the same code gives different answers on different machines. Others simply need more digits. On JAX, a user running Markov chain Monte Carlo on a 2-D Ising lattice needs `1 - x` for `x < 1e-15` and writes, *"It would seriously improve my life!"* ([jax#2007](https://github.com/jax-ml/jax/issues/2007)).
+
+QuadDType answers both. Its dtype is IEEE 754 binary128, with 113 bits of significand (about 34 decimal digits), and it is the same on Linux, macOS and Windows alike.
+
+---
+## Getting started
+
+Installing QuadDType is now straightforward.
+
+```bash
+pip install numpy-quaddtype
+# or
+conda install -c conda-forge numpy_quaddtype
+```
+
+There are wheels for Python 3.12 to 3.14 on Linux (x86-64), macOS and Windows, including free-threaded 3.14t. You just need NumPy 2.5.3 or newer.
+
+Using it looks just like using any other dtype.
+
+```python
+>>> import numpy as np
+>>> from numpy_quaddtype import QuadPrecDType, QuadPrecision
+
+>>> x = np.array([1e16, 1.0, -1e16], dtype=QuadPrecDType())
+>>> print(x.sum())
+1.0
+>>> print(x.astype(np.float64).sum())
+0.0
+```
+
+float64 cannot represent `1e16 + 1`, so the `1.0` is lost, while quad has enough precision to keep it. Quad is still a binary floating-point format, though, so `0.1` is still not representable; the difference to the nearest representable number is just smaller.
+
+```python
+>>> print(QuadPrecision("0.1") * 3)
+0.30000000000000000000000000000000004
+```
+
+The error went from the 17th digit to the 35th. This example also shows that quad constants should be built **from strings**, as `QuadPrecision(0.1)` first rounds 0.1 to float64 and then stores that lower-precision value.
+
+> I'd recommend always building quad constants from strings.
+
+Beyond that, v1.1 has more than 70 ufuncs, reductions that accumulate in quad precision, `np.finfo`, casts to and from integers, floats, `np.longdouble` and strings, constants such as `numpy_quaddtype.pi`, and linear algebra through `@`, `np.matmul` and `np.vecdot`.
+
+The `QuadPrecision` scalar is a subclass of `np.floating`, and it supports pickling, hashing and Python integers wider than 64 bits. The **longdouble** backend from the first post is still available as `QuadPrecDType("longdouble")` for backwards compatibility, but the default SLEEF backend is the one that is binary128 everywhere.
+
+---
+## Fixing NumPy along the way
+
+When I started, I did not expect that a lot of my work would not be in QuadDType at all. NumPy's new DType API lets an outside package define a dtype, but many parts of NumPy were written long before that API existed and still assume they know every dtype in advance. As Nathan put it in [numpy-quaddtype#78](https://github.com/numpy/numpy-quaddtype/pull/78), *"It's often annoying that we don't have a realistic new-style user dtype available for testing."* QuadDType became that dtype, and it ran into many of these assumptions. Today NumPy's own CI installs `numpy_quaddtype` in one of its macOS jobs and runs tests against it.
+
+As a result, `np.finfo` now works with user dtypes ([NumPy 2.4](https://github.com/numpy/numpy/pull/29836)). This had been a problem for JAX's `ml_dtypes` too, which ships [its own `finfo` wrapper](https://github.com/jax-ml/ml_dtypes/blob/835b274b3b22ad58378233b26c8f5b86ff8f1e70/ml_dtypes/_finfo.py) to work around it. Printing no longer fills quad arrays with float64 digits ([NumPy 2.5](https://github.com/numpy/numpy/pull/30798)), and `np.dot`, `np.inner` and `np.tensordot` now use the dtype's own loops ([NumPy 2.6](https://github.com/numpy/numpy/pull/31574)). We also plan to expand the CI coverage across the matrix.
+
+---
+## Performance
+
+This might be my favorite section of all, maybe because I enjoy performance engineering. But quad precision is not free. Just for the record, all numbers in this section come from one cloud VM on an AMD EPYC 9655 (Zen 5) with 48 cores and 2 hardware threads per core, running the PyPI wheels of NumPy 2.5.3 and numpy-quaddtype 1.1.0. Each number is the median of 6 to 10 separate processes, and for every quad timing the 95% confidence interval of the median is within ±1.3%. If you want to dig deeper, all the [benchmark scripts](https://gist.github.com/SwayamInSync/95304b52b38cfdc02d0ffea993631fa6) are up, along with the protocol behind them.
+
+### Elementwise operations
+
+x86 CPUs have no binary128 instructions, so every quad addition is a short program of integer and float64 operations inside SLEEF. Here is the time per element for a few ufuncs over a 1M-element array on one core, next to float64 and next to `mpmath` at the same 113-bit precision.
+
+> BTW, `mpmath` is the other way to get this precision in Python. It does arbitrary-precision arithmetic, but it's just all Python and slow.
+
+<figure style={{ textAlign: 'center' }}>
+  <img
+    src="/posts/numpy-quaddtype-1-1/ufunc-time-per-element.png"
+    alt="Grouped bar chart on a log scale of nanoseconds per element for add, multiply, divide, sqrt, exp, log and sin. float64 takes about 0.5 to 0.8 nanoseconds, except sin at about 8.5. QuadPrecDType takes 17 to 85 nanoseconds. mpmath takes 490 to 2,750 nanoseconds."
+    style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
+  />
+  <figcaption>Figure 3: Time per element, single-threaded.</figcaption>
+</figure>
+
+- A quad add or multiply takes about **17 ns**, against about 0.5 ns for float64.
+- Depending on the operation, quad is **10 to 157 times slower** than float64. The range is wide because float64 itself varies: NumPy has AVX-512 versions of float64 `exp` and `log` (about 0.55 ns), while for `sin` it calls the C library one element at a time (about 8.5 ns).
+- Quad is **22 to 36 times faster** than mpmath. A Python loop over mpmath is about **320 times** slower than float64 for `sin`.
+
+> I should've done this earlier, but for now the elementwise loops in `numpy-quaddtype` still process one element at a time. Bringing QBLAS's SIMD dispatch to them is on [our roadmap](#whats-next).
+
+### QBLAS: a BLAS for quad precision
+
+> Yeah, I get it, when you say it out loud it sounds like cuBLAS (from NVIDIA), but it's not, so let's say we got lucky here haha!
+
+Matrix multiplication is where the slowdown really hurts, because it does *n*<sup>3</sup> operations on *n*<sup>2</sup> data. So I decided to develop an optimized BLAS library for binary128 and called it [**QBLAS**](https://github.com/SwayamInSync/QBLAS).
+
+It is a C library with a CBLAS-style API, so other projects can use it too. Version 1.5 has 16 routines across BLAS levels 1 to 3, cache-blocked GEMM and triangular routines in the style of Goto and van de Geijn, and runtime SIMD dispatch, so one binary carries scalar, SSE2, AVX2 and AVX-512 kernels on x86 and NEON on ARM64. In QuadDType, `A @ B` and `np.vecdot` with the default SLEEF backend go straight to QBLAS, except on Windows, where QBLAS does not build with MSVC yet.
+
+To see where the speed comes from, I timed the same 1024 × 1024 quad matrix product in seven configurations. Every bar uses the same arithmetic, and the four QBLAS kernel tiers return **bit-identical** results.
+
+<figure style={{ textAlign: 'center' }}>
+  <img
+    src="/posts/numpy-quaddtype-1-1/qblas-matmul-tiers.png"
+    alt="Horizontal bar chart on a log scale of seconds for one 1024 by 1024 quad matmul. Plain loop on 1 thread: 62.0 seconds. QBLAS scalar kernels on 1 thread: 45.9 seconds. QBLAS SSE2 on 1 thread: 37.1 seconds. QBLAS AVX2 on 1 thread: 14.7 seconds. QBLAS AVX-512 on 1 thread: 9.21 seconds. QBLAS AVX2 with 96 threads: 0.40 seconds. QBLAS AVX-512 with 96 threads: 0.26 seconds."
+    style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
+  />
+  <figcaption>Figure 4: One 1024 × 1024 quad matmul.</figcaption>
+</figure>
+
+- **Blocking alone** (the scalar tier) gives 1.35×. Quad multiplication is so expensive that memory traffic is a small part of the cost.
+- **SIMD** does the heavy lifting on one thread: over the scalar tier, SSE2 gives 1.2×, AVX2 3.1× and AVX-512 **5.0×**.
+- **Threads** add about 36× on top.
+
+Altogether that is **240 times faster** than the plain loop, from 62 seconds down to 0.26 seconds. On larger matrices, QBLAS with AVX-512 levels off at about **11.0 GFLOP/s** on 96 threads. For scale, NumPy's own float64 matmul (OpenBLAS) reaches 3,646 GFLOP/s at 8192 × 8192 on the same machine with one thread per core, about 330 times more. That gap is the price of 113-bit arithmetic done in software.
+
+### Multithreaded scaling
+
+This will be interesting, as we get to see how well QBLAS scales with the number of threads. Quad GEMM is compute-bound, since each fused multiply-add is dozens of instructions, so it should parallelize well. Here is the throughput of a 2048 × 2048 product on 1 to 96 threads.
+
+<figure style={{ textAlign: 'center' }}>
+  <img
+    src="/posts/numpy-quaddtype-1-1/qblas-thread-scaling.png"
+    alt="Line chart of GFLOP/s for a 2048 by 2048 quad matmul, from 1 to 96 threads. AVX-512 is above AVX2 at every thread count. AVX2 goes from 0.14 GFLOP/s on 1 thread to 4.5 on 32, 5.6 on 48, 5.9 on 64 and 7.1 on 96. AVX-512 goes from 0.23 on 1 thread to 7.1 on 32, dips to 6.8 on 40, then reaches 8.8 on 48, 8.9 on 64 and 8.2 on 96. Dashed lines show perfect scaling up to 48 threads, which would reach 7.0 GFLOP/s for AVX2 and 11.1 for AVX-512. The region past 48 threads, where threads share cores, is shaded."
+    style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
+  />
+  <figcaption>Figure 5: QBLAS throughput on 48 cores with 2 hardware threads each. The dashed lines show perfect scaling of each tier's one-thread throughput, up to the 48 physical cores.</figcaption>
+</figure>
+
+And it does! Up to 32 threads, both tiers scale almost perfectly, 31 times (AVX2) and 30.5 times (AVX-512) faster than on one thread. AVX-512 wins at every thread count and peaks at **8.9 GFLOP/s** on 64 threads, finishing the whole product in 1.92 seconds, while AVX2 gets to 7.1 GFLOP/s (2.41 seconds) on 96.
+
+Past 32 threads it gets less exciting, for two reasons. From 48 threads on, the extra threads have to share a core with another thread. And QBLAS rounds each thread's block of columns up to the kernel width, so part of the work is just padding. You can even spot it in the chart, where AVX-512 on 40 threads is slower than on 32 (6.8 against 7.1 GFLOP/s), and on 96 threads almost a third of its work is padding. Fixing that split is on [our roadmap](#whats-next).
+
+---
+## Accuracy
+
+Okay, so after all those numbers you might ask, why pay 10 to 157 times more per operation? Because some problems lose precision really fast, and float64 simply runs out of digits.
+
+> Yes, now I am going to defend all that slowness 🙂
+
+A dot product is a good example. When large positive and negative terms nearly cancel, the result is small, and the rounding errors made on the large terms can be bigger than the result itself. The **condition number**, 2 Σ|*x*<sub>*i*</sub>*y*<sub>*i*</sub>| / |Σ *x*<sub>*i*</sub>*y*<sub>*i*</sub>|, tells you how bad that cancellation is, and every factor of 10 in it costs you about one correct digit.
+
+> Don't worry about the formula. Bigger condition number, more cancellation, fewer correct digits. That's all you need.
+
+To test this, I built 64-term dot products with a chosen condition number, using the generator from Ogita, Rump and Oishi's [*Accurate Sum and Dot Product*](https://doi.org/10.1137/030601818) (Algorithm 6.1, with exact rational arithmetic in its correction step). The inputs are float64, so every format sees exactly the same numbers, and I got the exact answer from Python's `fractions` (here is the [script](https://gist.github.com/SwayamInSync/95304b52b38cfdc02d0ffea993631fa6#file-accuracy-py)).
+
+<figure style={{ textAlign: 'center' }}>
+  <img
+    src="/posts/numpy-quaddtype-1-1/accuracy-correct-digits.png"
+    alt="Line chart of correct decimal digits against condition number on a log scale from 1e4 to 1e44. float64 starts at 13 digits and drops to 0 between 1e15 and 1e17. np.longdouble, 80-bit x87, starts at 16 and drops to 0 between 1e19 and 1e21. QuadPrecDType starts at 34 and drops to 0 between 1e34 and 1e37."
+    style={{ display: 'inline-block', maxWidth: '100%', height: 'auto' }}
+  />
+  <figcaption>Figure 6: Correct digits of a 64-term dot product as cancellation grows, median of 10 samples per point. float64 uses np.dot, longdouble uses np.dot on np.longdouble arrays, and quad uses np.vecdot (QBLAS).</figcaption>
+</figure>
+
+Each format runs out of digits once the condition number passes 1/epsilon, which is about 10<sup>16</sup> for float64, 10<sup>19</sup> for 80-bit longdouble (`np.longdouble` on this x86-64 machine) and 10<sup>34</sup> for quad. At a condition number of about 10<sup>17</sup>, float64 has no correct digits left, while quad still has about 18. That's **18 orders of magnitude** more room than float64.
+
+One small bummer ahead. With the default SLEEF backend, basic arithmetic is accurate to 0.5000000001 ULP according to the [SLEEF documentation](https://sleef.org/quad.xhtml), while IEEE 754 asks for correctly rounded results, which means 0.5 ULP. The difference only shows when the exact result lands within 10<sup>−10</sup> ULP of the halfway point between two quad numbers. Making these operations correctly rounded is on [our roadmap](#whats-next).
+
+---
+## What's next
+
+> Finally, the section you kept getting redirected to!
+
+So here are our plans for where the project is heading, and I grouped them into three directions. These come from the [post-1.0 roadmap issue](https://github.com/numpy/numpy-quaddtype/issues/68), open issues and pull requests.
+
+**1. Complete the NumPy surface**
+- `matvec` and `vecmat` loops ([#71](https://github.com/numpy/numpy-quaddtype/issues/71)), and `np.einsum` once [numpy#33079](https://github.com/numpy/numpy/pull/33079) lands.
+- A real `byteswap()` ([#13](https://github.com/numpy/numpy-quaddtype/issues/13)), done through casting as discussed in [numpy#30795](https://github.com/numpy/numpy/issues/30795).
+- Exact casts between the SLEEF and longdouble backends, and one rule for mixing them ([#117](https://github.com/numpy/numpy-quaddtype/pull/117), [#122](https://github.com/numpy/numpy-quaddtype/pull/122)).
+
+**2. Faster quad, and quad linear algebra**
+- Correctly rounded SLEEF arithmetic.
+- SIMD for elementwise ufuncs, using QBLAS's dispatch.
+- Better scaling past 32 threads, without padding each thread's block of columns.
+- A quad `solve`, LU, Cholesky and QR on top of QBLAS.
+
+**3. Grow the ecosystem**
+- Array API support, so SciPy functions like `scipy.integrate.tanhsinh` run in quad without workarounds.
+- Quad special functions, possibly through SciPy's [xsf](https://github.com/scipy/xsf), whose maintainers already plan to expand its dtype support.
+- WebAssembly wheels for Pyodide ([#66](https://github.com/numpy/numpy-quaddtype/pull/66)) and Python 3.15 wheels ([#128](https://github.com/numpy/numpy-quaddtype/issues/128)).
+
+All three share one goal, that *anything you can write for float64 in NumPy, you can run with NumPy QuadDType.* If you want to help, the [issue tracker](https://github.com/numpy/numpy-quaddtype/issues) is a good place to start, and bug reports from unusual machines are just as welcome as code contributions.
+
+---
+## Thank you
+
+NumPy QuadDType is not a one-person project. [Nathan Goldbaum](https://github.com/ngoldbaum) reviewed almost every pull request mentioned here and contributed fixes of his own. [Sebastian Berg](https://github.com/seberg)'s DType API is the reason any of this is possible, and his reviews made the NumPy-side changes far better than my first drafts. [Peyton Murray](https://github.com/peytondmurray) wrote the original prototype, [Juniper Tyree](https://github.com/juntyr) contributed ufuncs, constants, API docs and many bug reports, [Joren Hammudoglu](https://github.com/jorenham) added the type stubs, [Marten van Kerkwijk](https://github.com/mhvk) contributed install docs and bug reports, [Melissa Weber Mendonça](https://github.com/melissawm) set up the documentation site, [Evan Jeffrey](https://github.com/ejeffrey) added the zero constructor, and [Ralf Gommers](https://github.com/rgommers) supported this work at Quansight.
+
+A special thank you to [David Kaplan](https://github.com/dlakaplan) and [Paul Ray](https://github.com/paulray) from the NANOGrav [PINT](https://github.com/nanograv/PINT) team. Pulsar timing needs more digits than float64 has, so they have been trying QuadDType on PINT since [PINT#1944](https://github.com/nanograv/PINT/issues/1944), patiently reporting everything that broke along the way.
+
+And thanks to the [SLEEF](https://sleef.org/) project, whose quad-precision functions do the actual math, and to everyone who filed an issue.
+
+As always, feel free to ping me with questions, suggestions or bug reports. Happy (quad-precision) computing!
+
+## References
+
+- [numpy-quaddtype on GitHub](https://github.com/numpy/numpy-quaddtype) and its [documentation](https://numpy.org/numpy-quaddtype/)
+- [QBLAS on GitHub](https://github.com/SwayamInSync/QBLAS)
+- [SLEEF quad-precision math library](https://sleef.org/quad.xhtml)
+- [The first post: Numpy QuadDType: Quadruple Precision for Everyone](https://labs.quansight.org/blog/numpy-quaddtype-blog)
+- [NEP 42: New and extensible DTypes](https://numpy.org/neps/nep-0042-new-dtypes.html)
+- T. Ogita, S. M. Rump and S. Oishi, [Accurate Sum and Dot Product](https://doi.org/10.1137/030601818), SIAM Journal on Scientific Computing 26(6), 2005
+- J. Tyree, R. Underwood, C. Bouvier, D. Köhler, T. Reichelt, P. Dueben, S. Faghih-Naini, H. Järvinen and M. Klöwer, [Compression Safeguards: building trust into lossy data compression](https://doi.org/10.5194/gmd-19-11265-2026), Geoscientific Model Development 19, 11265, 2026
