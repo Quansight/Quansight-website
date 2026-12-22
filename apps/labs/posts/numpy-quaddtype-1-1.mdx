@@ -43,7 +43,7 @@ So grab your favorite beverage (*a quad espresso is still the recommended choice
 ---
 ## Why quad precision
 
-Alright, here is the bigger picture in brief. NumPy's higher-precision `np.longdouble` is a different format on every platform. It is 80-bit x87 extended precision on Linux x86-64, the same type as `double` on Windows and Apple silicon, IEEE binary128 on Linux aarch64, and a pair of float64s on ppc64le. So how many digits you get depends on the machine your code runs on, and code that passes its tests on one machine can fail in CI on another. The [first post](https://labs.quansight.org/blog/numpy-quaddtype-blog) covers this in detail.
+Alright, here is the bigger picture in brief. NumPy's higher-precision `np.longdouble` is a different format on every platform. It is 80-bit x87 extended precision on Linux x86-64, the same type as `double` on Windows and Apple silicon, IEEE binary128 on Linux aarch64, and a pair of float64s on ppc64le. So how many digits you get depends on the machine your code runs on, and code that passes its tests on one machine can fail in CI on another. The [first post](https://labs.quansight.org/blog/numpy-quaddtype-blog) covers this in detail. And it's a pain for maintainers too. MinGW and MSVC don't even agree on what `long double` is, and as [Ralf Gommers](https://github.com/rgommers) pointed out [while reviewing this post](https://github.com/Quansight/Quansight-website/pull/1029#discussion_r5022032359), that was one of the reasons SciPy had to maintain a custom compiler toolchain to build its Windows wheels.
 
 <figure style={{ textAlign: 'center' }}>
   <img
