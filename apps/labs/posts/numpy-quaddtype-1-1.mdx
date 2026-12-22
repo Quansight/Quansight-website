@@ -1,15 +1,15 @@
 ---
-title: "NumPy QuadDType grows up: true 128-bit floats on every platform"
+title: "NumPy QuadDType: portable and fast quadruple precision"
 authors: [swayam-singh]
-published: December 20, 2026
+published: December 23, 2026
 description: "Two years after the first prototype, NumPy QuadDType 1.1 brings IEEE 754 quadruple precision to NumPy on Linux, macOS and Windows, with QBLAS for fast linear algebra and fixes in NumPy itself that help every new dtype."
 category: [Numerical Computing, PyData ecosystem]
 featuredImage:
   src: /posts/numpy-quaddtype-1-1/feature.png
-  alt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, 128-bit floating point for NumPy, on every platform."
+  alt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, portable and fast quadruple precision for NumPy."
 hero:
   imageSrc: /posts/numpy-quaddtype-1-1/hero.png
-  imageAlt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, 128-bit floating point for NumPy, on every platform."
+  imageAlt: "A deep zoom into the Mandelbrot set, computed in quad precision with NumPy QuadDType: rows of small purple and gold seahorse spirals along a glowing diagonal band on a dark background. White text reads NumPy QuadDType, portable and fast quadruple precision for NumPy."
 ---
 
 Hello again! I'm [Swayam Singh](https://github.com/SwayamInSync/). So two years ago I wrote [Numpy QuadDType: Quadruple Precision for Everyone](https://labs.quansight.org/blog/numpy-quaddtype-blog) at the end of my Quansight internship, about a prototype that worked on my machine and a list of "next steps". Over the past two years, that prototype has become **NumPy QuadDType 1.1**, a stable package under the [NumPy GitHub organization](https://github.com/numpy/numpy-quaddtype) with wheels for Linux, macOS and Windows, a [documentation site](https://numpy.org/numpy-quaddtype/) and a BLAS library of its own.
@@ -54,7 +54,13 @@ Alright, here is the bigger picture in brief. NumPy's higher-precision `np.longd
   <figcaption>Figure 1: It is not.</figcaption>
 </figure>
 
-This is not a rare complaint. I searched GitHub for issue titles mentioning `longdouble`, `float128`, `float96`, `complex256`, quad or extended precision, in NumPy and in libraries built on it, and found **125 issues**, 92 in [numpy/numpy](https://github.com/numpy/numpy) (21 of them still open) and 33 more across SciPy, h5py, PINT, Apache Arrow, Numba, Matplotlib, Astropy, Zarr and JAX.
+And this hurts real projects. [PINT](https://github.com/nanograv/PINT), the pulsar timing package used by the NANOGrav collaboration, needs more digits than float64 has, so it relies on an 80- or 128-bit `np.longdouble`. On a Mac with Apple silicon that's just float64, so [PINT's README](https://github.com/nanograv/PINT/blob/master/README.rst) asks you to run it inside a Linux container or under Rosetta instead.
+
+> Imagine switching your whole Python setup just to get a few more digits!
+
+Then there is [Compression Safeguards](https://doi.org/10.5194/gmd-19-11265-2026) (Tyree et al., 2026) by [Juniper Tyree](https://github.com/juntyr), a tool for building trust into lossy data compression. When it converts 64-bit integer data to floats, nothing may be lost, but float64 holds integers exactly only up to 2<sup>53</sup>. Quad holds every 64-bit integer exactly, so that's where QuadDType comes in.
+
+And they're not alone. I searched GitHub for issue titles mentioning `longdouble`, `float128`, `float96`, `complex256`, quad or extended precision, in NumPy and in libraries built on it, and found **125 issues**, 92 in [numpy/numpy](https://github.com/numpy/numpy) (21 of them still open) and 33 more across SciPy, h5py, PINT, Apache Arrow, Numba, Matplotlib, Astropy, Zarr and JAX.
 
 <figure style={{ textAlign: 'center' }}>
   <img
@@ -65,7 +71,7 @@ This is not a rare complaint. I searched GitHub for issue titles mentioning `lon
   <figcaption>Figure 2: Issues about longdouble and float128 by the year they were opened. The 2012 spike is the migration from NumPy's old Trac tracker, so some of these reports are even older.</figcaption>
 </figure>
 
-Most of these issues are about portability, where the same code gives different answers on different machines. Others simply need more digits. On JAX, a user running Markov chain Monte Carlo on a 2-D Ising lattice needs `1 - x` for `x < 1e-15` and writes, *"It would seriously improve my life!"* ([jax#2007](https://github.com/jax-ml/jax/issues/2007)). And in published research, [Compression Safeguards](https://doi.org/10.5194/gmd-19-11265-2026) (Tyree et al., 2026), a tool for building trust into lossy data compression, relies on QuadDType for its 128-bit calculations.
+Most of these issues are about portability, where the same code gives different answers on different machines. Others simply need more digits. On JAX, a user running Markov chain Monte Carlo on a 2-D Ising lattice needs `1 - x` for `x < 1e-15` and writes, *"It would seriously improve my life!"* ([jax#2007](https://github.com/jax-ml/jax/issues/2007)).
 
 QuadDType answers both. Its dtype is IEEE 754 binary128, with 113 bits of significand (about 34 decimal digits), and it is the same on Linux, macOS and Windows alike.
 
@@ -120,9 +126,7 @@ As a result, `np.finfo` now works with user dtypes ([NumPy 2.4](https://github.c
 ---
 ## Performance
 
-This might be my favorite section of all, maybe because I enjoy performance engineering. But quad precision is not free. Just for the record, all numbers in this section come from one cloud VM on an AMD EPYC 9655 (Zen 5) with 48 cores and 2 hardware threads per core, running the PyPI wheels of NumPy 2.5.3 and numpy-quaddtype 1.1.0. Each number is the median of 6 to 10 separate processes, and for every quad timing the 95% confidence interval of the median is within ±1.3%.
-
-> I know, I just spat out a lot of jargon that most of us don't care about :)
+This might be my favorite section of all, maybe because I enjoy performance engineering. But quad precision is not free. Just for the record, all numbers in this section come from one cloud VM on an AMD EPYC 9655 (Zen 5) with 48 cores and 2 hardware threads per core, running the PyPI wheels of NumPy 2.5.3 and numpy-quaddtype 1.1.0. Each number is the median of 6 to 10 separate processes, and for every quad timing the 95% confidence interval of the median is within ±1.3%. If you want to dig deeper, all the [benchmark scripts](/posts/numpy-quaddtype-1-1/benchmarks/README.md) are up, along with the protocol behind them.
 
 ### Elementwise operations
 
@@ -198,7 +202,7 @@ A dot product is a good example. When large positive and negative terms nearly c
 
 > Don't worry about the formula. Bigger condition number, more cancellation, fewer correct digits. That's all you need.
 
-To test this, I built 64-term dot products with a chosen condition number, using the generator from Ogita, Rump and Oishi's [*Accurate Sum and Dot Product*](https://doi.org/10.1137/030601818) (Algorithm 6.1, with exact rational arithmetic in its correction step). The inputs are float64, so every format sees exactly the same numbers, and I got the exact answer from Python's `fractions`.
+To test this, I built 64-term dot products with a chosen condition number, using the generator from Ogita, Rump and Oishi's [*Accurate Sum and Dot Product*](https://doi.org/10.1137/030601818) (Algorithm 6.1, with exact rational arithmetic in its correction step). The inputs are float64, so every format sees exactly the same numbers, and I got the exact answer from Python's `fractions` (here is the [script](/posts/numpy-quaddtype-1-1/benchmarks/accuracy.py)).
 
 <figure style={{ textAlign: 'center' }}>
   <img
